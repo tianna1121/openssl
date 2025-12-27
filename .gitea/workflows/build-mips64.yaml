@@ -1,0 +1,84 @@
+name: Build OpenSSL for MIPS64
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:22.04
+    env:
+      TZ: Asia/Shanghai
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install toolchain
+        run: |
+          apt-get update
+          apt-get install -y gcc-mips64el-linux-gnuabi64 make git file curl tzdata perl
+
+          ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
+          echo "=== Toolchain version ==="
+          mips64el-linux-gnuabi64-gcc --version
+
+      - name: Clone repository
+        run: |
+          git clone --depth 1 http://gitea:3000/${{ github.repository }}.git .
+          ls -la
+
+      - name: Build OpenSSL for MIPS64
+        run: |
+          echo "=== Configuring for MIPS64 ==="
+          ./Configure linux64-mips64 \
+            --cross-compile-prefix=mips64el-linux-gnuabi64- \
+            --prefix=/usr \
+            --openssldir=/etc/ssl \
+            no-shared \
+            no-tests
+
+          echo "=== Building ==="
+          make -j$(nproc)
+
+          echo "=== Installing ==="
+          make DESTDIR=$(pwd)/install install_sw install_ssldirs
+
+          echo "=== Build complete ==="
+          ls -la install/usr/lib/ || true
+          ls -la install/usr/include/openssl/ || true
+
+      - name: Package artifacts
+        run: |
+          cd install
+          tar -czvf ../openssl-mips64.tar.gz .
+          cd ..
+          ls -lh openssl-mips64.tar.gz
+
+      - name: Upload to Artifact Repository
+        env:
+          PLATFORM_URL: ${{ secrets.PLATFORM_URL }}
+          PLATFORM_TOKEN: ${{ secrets.PLATFORM_TOKEN }}
+        run: |
+          if [ -z "$PLATFORM_URL" ] || [ -z "$PLATFORM_TOKEN" ]; then
+            echo "Warning: PLATFORM_URL or PLATFORM_TOKEN not set, skipping upload"
+            exit 0
+          fi
+
+          VERSION="3.2.3.$(date +%Y%m%d%H%M%S)"
+
+          curl -X POST "${PLATFORM_URL}/api/v1/artifacts/" \
+            -H "Authorization: Bearer ${PLATFORM_TOKEN}" \
+            -F "name=openssl-mips64" \
+            -F "description=OpenSSL cryptographic library (MIPS64)" \
+            -F "version=${VERSION}" \
+            -F "git_commit=${{ github.sha }}" \
+            -F "git_branch=${{ github.ref_name }}" \
+            -F "git_repo=${{ github.repository }}" \
+            -F "build_config=Configure linux64-mips64 no-shared no-tests" \
+            -F "compiler_version=gcc-mips64el-linux-gnuabi64" \
+            -F "workflow_name=${{ github.workflow }}" \
+            -F "workflow_run_id=${{ github.run_number }}" \
+            -F "file=@openssl-mips64.tar.gz"
+
+          echo "Upload complete!"
